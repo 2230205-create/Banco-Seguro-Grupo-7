@@ -1,0 +1,38 @@
+CREATE DATABASE IF NOT EXISTS banco_g7;
+USE banco_g7;
+CREATE TABLE clientes(id INT PRIMARY KEY,nombre VARCHAR(100) NOT NULL) ENGINE=InnoDB;
+CREATE TABLE cuentas(id INT PRIMARY KEY,cliente INT NOT NULL,saldo DECIMAL(16,2) NOT NULL CHECK(saldo>=0),FOREIGN KEY(cliente) REFERENCES clientes(id)) ENGINE=InnoDB;
+CREATE TABLE tarjetas(id INT PRIMARY KEY,cuenta INT NOT NULL,limite DECIMAL(16,2),FOREIGN KEY(cuenta) REFERENCES cuentas(id)) ENGINE=InnoDB;
+CREATE TABLE transacciones(id BIGINT AUTO_INCREMENT PRIMARY KEY,origen INT NOT NULL,destino INT NOT NULL,monto DECIMAL(16,2) NOT NULL,ubicacion VARCHAR(100) NOT NULL,fecha DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),FOREIGN KEY(origen) REFERENCES cuentas(id),FOREIGN KEY(destino) REFERENCES cuentas(id),INDEX ix(origen,fecha)) ENGINE=InnoDB;
+CREATE TABLE alertas(id BIGINT AUTO_INCREMENT PRIMARY KEY,transaccion BIGINT NOT NULL,motivo VARCHAR(200),FOREIGN KEY(transaccion) REFERENCES transacciones(id)) ENGINE=InnoDB;
+CREATE TABLE auditoria(id BIGINT AUTO_INCREMENT PRIMARY KEY,evento VARCHAR(200),fecha DATETIME DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;
+INSERT INTO clientes VALUES(1,'Ana Lopez'),(2,'Carlos Ruiz'),(3,'Maria Perez');
+INSERT INTO cuentas VALUES(1,1,100000),(2,2,100000),(3,3,100000);
+INSERT INTO tarjetas VALUES(1,1,20000),(2,2,30000);
+DELIMITER //
+CREATE PROCEDURE transferir(IN a INT,IN b INT,IN m DECIMAL(16,2),IN u VARCHAR(100),IN inverso BOOLEAN)
+BEGIN
+DECLARE s DECIMAL(16,2); DECLARE t DECIMAL(16,2); DECLARE tid BIGINT; DECLARE n INT;
+DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+START TRANSACTION;
+IF a=b OR m IS NULL OR m<=0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Operacion invalida'; END IF;
+IF inverso THEN
+SELECT saldo INTO s FROM cuentas WHERE id=a FOR UPDATE;
+DO SLEEP(0.03);
+SELECT saldo INTO t FROM cuentas WHERE id=b FOR UPDATE;
+ELSE
+SELECT saldo INTO s FROM cuentas WHERE id=LEAST(a,b) FOR UPDATE;
+SELECT saldo INTO t FROM cuentas WHERE id=GREATEST(a,b) FOR UPDATE;
+END IF;
+SELECT saldo INTO s FROM cuentas WHERE id=a FOR UPDATE;
+IF s IS NULL OR t IS NULL OR s<m THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Cuenta invalida o fondos insuficientes'; END IF;
+UPDATE cuentas SET saldo=saldo-m WHERE id=a;
+UPDATE cuentas SET saldo=saldo+m WHERE id=b;
+INSERT INTO transacciones(origen,destino,monto,ubicacion) VALUES(a,b,m,u);
+SET tid=LAST_INSERT_ID();
+SELECT COUNT(DISTINCT ubicacion) INTO n FROM transacciones WHERE origen=a AND fecha>=NOW(6)-INTERVAL 5 MINUTE;
+IF n>=2 THEN INSERT INTO alertas(transaccion,motivo) VALUES(tid,'Transferencias desde ubicaciones distintas en 5 minutos'); END IF;
+INSERT INTO auditoria(evento) VALUES(CONCAT('Transferencia confirmada: ',tid));
+COMMIT;
+END//
+DELIMITER ;
